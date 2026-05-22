@@ -1,0 +1,1 @@
+-- Initial migration. Domain tables are added in later tracer bullets.
