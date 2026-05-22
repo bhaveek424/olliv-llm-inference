@@ -87,26 +87,131 @@ textarea {
   border-right: 1px solid var(--border);
   background: #eef3f8;
   padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
 }
 
-.sidebar h2,
-.main-panel h2 {
-  margin: 0 0 10px;
-  font-size: 14px;
-  line-height: 1.3;
-  letter-spacing: 0;
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.sidebar p,
-.main-panel p {
+.sidebar-header button,
+.message-composer button {
+  border: 1px solid #99f6e4;
+  background: #ccfbf1;
+  color: #115e59;
+  border-radius: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+.conversation-list {
+  list-style: none;
   margin: 0;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1.5;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+}
+
+.conversation-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.conversation-item.is-selected {
+  border-color: #14b8a6;
+  background: #ecfeff;
 }
 
 .main-panel {
   padding: 28px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.conversation-panel {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 16px;
+  min-height: calc(100vh - 120px);
+}
+
+.conversation-header h2 {
+  margin: 0;
+}
+
+.message-thread {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 16px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.thread-empty {
+  margin: 0;
+  color: var(--muted);
+}
+
+.message {
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.message-user {
+  background: #ecfeff;
+}
+
+.message-assistant {
+  background: #f8fafc;
+}
+
+.message-role {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.message p:last-child {
+  margin: 0;
+}
+
+.message-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.message-composer textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  resize: vertical;
+}
+
+.error-banner {
+  margin: 0 0 12px;
+  color: #b91c1c;
 }
 
 .empty-state {
