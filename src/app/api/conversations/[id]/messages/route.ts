@@ -10,11 +10,12 @@ import {
   getConversationMessagesForVisitor,
 } from "@/lib/conversations";
 import { db } from "@/lib/db";
+import { failInference } from "@/lib/inferences";
 import {
-  completeInference,
-  failInference,
-  startInference,
-} from "@/lib/inferences";
+  createInferenceTelemetry,
+  type InferenceTelemetryClient,
+} from "@/lib/inference-telemetry";
+import { createDefaultIngestionApiClient } from "@/lib/ingestion-api-client";
 import { loadModelGatewayConfig } from "@/lib/model-gateway/config";
 import { createDefaultModelGateway } from "@/lib/model-gateway/create-default-gateway";
 import { readVisitorIdFromRequest } from "@/lib/visitor";
@@ -26,6 +27,14 @@ const createMessageSchema = z.object({
 export type PostChatDependencies = ChatInferenceDependencies & {
   readVisitorId: () => Promise<string | undefined>;
 };
+
+function createInferenceTelemetryClient(): InferenceTelemetryClient {
+  const ingestionApiClient = createDefaultIngestionApiClient();
+
+  return createInferenceTelemetry({
+    deliver: (payload) => ingestionApiClient.deliver(payload),
+  });
+}
 
 export async function parseRequestJsonBody(request: Request) {
   try {
@@ -87,10 +96,9 @@ function createPostChatDependencies(
       createUserMessage(db, conversationId, visitorId, content),
     getConversationMessages: (conversationId, visitorId) =>
       getConversationMessagesForVisitor(db, conversationId, visitorId),
-    startInference: (input) => startInference(db, input),
+    inferenceTelemetry: createInferenceTelemetryClient(),
     createAssistantMessage: (conversationId, visitorId, content) =>
       createAssistantMessage(db, conversationId, visitorId, content),
-    completeInference: (input) => completeInference(db, input),
     failInference: (input) => failInference(db, input),
   };
 }

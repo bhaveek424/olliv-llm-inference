@@ -1,4 +1,10 @@
 import { buildInferenceContext, type InferenceContextBudget } from "@/lib/inference-context";
+import {
+  createInferenceId,
+  dispatchInferenceTelemetry,
+  type InferenceTelemetryClient,
+  type InferenceTelemetryContext,
+} from "@/lib/inference-telemetry";
 import type { ModelGateway } from "@/lib/model-gateway/types";
 import { encodeSseEvent } from "@/lib/sse";
 
@@ -21,22 +27,13 @@ export type ChatInferenceDependencies = {
   ) => Promise<Array<{ role: "user" | "assistant"; content: string }> | null>;
   contextBudget: InferenceContextBudget;
   modelGateway: ModelGateway;
-  startInference: (input: {
-    conversationId: string;
-    modelGateway: string;
-    modelPublisher: string;
-    modelId: string;
-  }) => Promise<{ id: string }>;
+  inferenceTelemetry: InferenceTelemetryClient;
+  createInferenceId?: () => string;
   createAssistantMessage: (
     conversationId: string,
     visitorId: string,
     content: string,
   ) => Promise<ChatMessageRecord | null>;
-  completeInference: (input: {
-    inferenceId: string;
-    assistantMessageId: string;
-    completedAt: Date;
-  }) => Promise<void>;
   failInference: (input: { inferenceId: string; failedAt?: Date }) => Promise<void>;
 };
 
@@ -62,9 +59,10 @@ export function createChatInferenceStream(
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       let inferenceId: string | undefined;
+      let inferenceTelemetryStarted = false;
 
       async function emitError(error: unknown) {
-        if (inferenceId) {
+        if (inferenceId && inferenceTelemetryStarted) {
           await dependencies.failInference({ inferenceId });
         }
 
@@ -125,19 +123,41 @@ export function createChatInferenceStream(
           conversationMessages,
           dependencies.contextBudget,
         );
+        const startedAt = Date.now();
+        inferenceId = (dependencies.createInferenceId ?? createInferenceId)();
         const inferenceResult =
           await dependencies.modelGateway.streamChatInference(inferenceContext);
-        const inference = await dependencies.startInference({
+        const telemetryContext: InferenceTelemetryContext = {
+          inferenceId,
           conversationId: params.conversationId,
           modelGateway: inferenceResult.metadata.modelGateway,
           modelPublisher: inferenceResult.metadata.modelPublisher,
           modelId: inferenceResult.metadata.modelId,
-        });
-        inferenceId = inference.id;
+        };
+
+        dispatchInferenceTelemetry(
+          dependencies.inferenceTelemetry.emitStarted(
+            telemetryContext,
+            new Date(startedAt),
+          ),
+        );
+        inferenceTelemetryStarted = true;
 
         let assistantContent = "";
+        let firstTokenAt: number | undefined;
 
         for await (const chunk of inferenceResult.stream) {
+          if (firstTokenAt === undefined) {
+            firstTokenAt = Date.now();
+            dispatchInferenceTelemetry(
+              dependencies.inferenceTelemetry.emitFirstToken({
+                context: telemetryContext,
+                timeToFirstTokenMs: firstTokenAt - startedAt,
+                occurredAt: new Date(firstTokenAt),
+              }),
+            );
+          }
+
           assistantContent += chunk;
           controller.enqueue(
             encoder.encode(
@@ -157,11 +177,18 @@ export function createChatInferenceStream(
           return;
         }
 
-        await dependencies.completeInference({
-          inferenceId: inference.id,
-          assistantMessageId: assistantMessage.id,
-          completedAt: assistantMessage.createdAt,
-        });
+        const completedAt = Date.now();
+
+        dispatchInferenceTelemetry(
+          dependencies.inferenceTelemetry.emitCompleted({
+            context: telemetryContext,
+            assistantMessageId: assistantMessage.id,
+            latencyMs: completedAt - startedAt,
+            occurredAt: assistantMessage.createdAt,
+          }),
+        );
+
+        const completedInferenceId = inferenceId;
         inferenceId = undefined;
 
         controller.enqueue(
@@ -169,7 +196,7 @@ export function createChatInferenceStream(
             encodeSseEvent("assistant_message", {
               message: serializeMessage(assistantMessage),
               inference: {
-                id: inference.id,
+                id: completedInferenceId,
                 modelGateway: inferenceResult.metadata.modelGateway,
                 modelPublisher: inferenceResult.metadata.modelPublisher,
                 modelId: inferenceResult.metadata.modelId,

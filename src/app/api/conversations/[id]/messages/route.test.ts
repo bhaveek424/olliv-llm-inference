@@ -1,12 +1,36 @@
 import { describe, expect, it } from "vitest";
 
 import type { ModelGateway } from "@/lib/model-gateway/types";
+import {
+  createInferenceTelemetry,
+  type InferenceTelemetryClient,
+} from "@/lib/inference-telemetry";
 import { readSseEvents } from "@/lib/sse";
 
 import { createPostChatResponse, parseRequestJsonBody } from "./route";
 
+function createRecordingTelemetry(): {
+  inferenceTelemetry: InferenceTelemetryClient;
+  events: Array<{ eventType: string; payload: Record<string, unknown> }>;
+} {
+  const events: Array<{ eventType: string; payload: Record<string, unknown> }> =
+    [];
+
+  return {
+    events,
+    inferenceTelemetry: createInferenceTelemetry({
+      deliver: async (payload) => {
+        events.push({
+          eventType: payload.eventType,
+          payload: payload as Record<string, unknown>,
+        });
+      },
+    }),
+  };
+}
+
 describe("POST /api/conversations/[id]/messages", () => {
-  it("persists the user Message, streams assistant text, and persists the assistant Message", async () => {
+  it("persists the user Message, streams assistant text, and emits lifecycle telemetry", async () => {
     const gateway: ModelGateway = {
       streamChatInference: async () => ({
         metadata: {
@@ -21,12 +45,7 @@ describe("POST /api/conversations/[id]/messages", () => {
       }),
     };
 
-    let completedInference:
-      | {
-          inferenceId: string;
-          assistantMessageId: string;
-        }
-      | undefined;
+    const { inferenceTelemetry, events } = createRecordingTelemetry();
 
     const response = await createPostChatResponse(
       { conversationId: "conversation-1" },
@@ -35,6 +54,8 @@ describe("POST /api/conversations/[id]/messages", () => {
         readVisitorId: async () => "visitor-1",
         contextBudget: { maxCharacters: 1000 },
         modelGateway: gateway,
+        inferenceTelemetry,
+        createInferenceId: () => "inference-1",
         createUserMessage: async (conversationId, visitorId, content) => {
           expect(conversationId).toBe("conversation-1");
           expect(visitorId).toBe("visitor-1");
@@ -50,16 +71,6 @@ describe("POST /api/conversations/[id]/messages", () => {
         getConversationMessages: async () => [
           { role: "user", content: "Hi there" },
         ],
-        startInference: async (input) => {
-          expect(input).toEqual({
-            conversationId: "conversation-1",
-            modelGateway: "nvidia-nim",
-            modelPublisher: "meta",
-            modelId: "meta/llama-3.1-8b-instruct",
-          });
-
-          return { id: "inference-1" };
-        },
         createAssistantMessage: async (_conversationId, _visitorId, content) => {
           expect(content).toBe("Hello!");
 
@@ -70,9 +81,6 @@ describe("POST /api/conversations/[id]/messages", () => {
             createdAt: new Date("2026-01-01T00:00:01.000Z"),
           };
         },
-        completeInference: async (input) => {
-          completedInference = input;
-        },
         failInference: async () => {},
       },
     );
@@ -80,9 +88,9 @@ describe("POST /api/conversations/[id]/messages", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toContain("text/event-stream");
 
-    const events = await readSseEvents(response);
+    const sseEvents = await readSseEvents(response);
 
-    expect(events).toContainEqual({
+    expect(sseEvents).toContainEqual({
       event: "user_message",
       data: {
         message: {
@@ -94,12 +102,12 @@ describe("POST /api/conversations/[id]/messages", () => {
       },
     });
     expect(
-      events
+      sseEvents
         .filter((event) => event.event === "text_delta")
         .map((event) => (event.data as { delta: string }).delta)
         .join(""),
     ).toBe("Hello!");
-    expect(events).toContainEqual({
+    expect(sseEvents).toContainEqual({
       event: "assistant_message",
       data: {
         message: {
@@ -116,11 +124,11 @@ describe("POST /api/conversations/[id]/messages", () => {
         },
       },
     });
-    expect(completedInference).toEqual({
-      inferenceId: "inference-1",
-      assistantMessageId: "message-assistant-1",
-      completedAt: new Date("2026-01-01T00:00:01.000Z"),
-    });
+    expect(events.map((event) => event.eventType)).toEqual([
+      "inference.started",
+      "inference.first_token",
+      "inference.completed",
+    ]);
   });
 
   it("returns 400 for malformed JSON bodies", async () => {

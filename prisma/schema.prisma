@@ -58,9 +58,32 @@ model Inference {
   modelId            String
   status             InferenceStatus  @default(in_progress)
   createdAt          DateTime         @default(now())
+  startedAt          DateTime?
+  firstTokenAt       DateTime?
   completedAt        DateTime?
+  latencyMs          Int?
+  timeToFirstTokenMs Int?
+  inputTokens        Int?
+  outputTokens       Int?
+  totalTokens        Int?
+  metadata           Json?
   assistantMessageId String?          @unique
   assistantMessage   Message?         @relation(fields: [assistantMessageId], references: [id])
+  events             InferenceEvent[]
 
   @@index([conversationId, createdAt])
+}
+
+model InferenceEvent {
+  id            String    @id @default(cuid())
+  eventId       String    @unique
+  inferenceId   String
+  inference     Inference @relation(fields: [inferenceId], references: [id], onDelete: Cascade)
+  eventType     String
+  schemaVersion Int
+  payload       Json
+  occurredAt    DateTime
+  createdAt     DateTime  @default(now())
+
+  @@index([inferenceId, occurredAt])
 }
