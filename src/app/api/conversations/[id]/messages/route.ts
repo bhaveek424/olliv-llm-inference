@@ -1,42 +1,46 @@
 import { z } from "zod";
 
-import { createUserMessage } from "@/lib/conversations";
+import {
+  type ChatInferenceDependencies,
+  createChatInferenceStream,
+} from "@/lib/chat-inference";
+import {
+  createAssistantMessage,
+  createUserMessage,
+  getConversationMessagesForVisitor,
+} from "@/lib/conversations";
 import { db } from "@/lib/db";
+import {
+  completeInference,
+  failInference,
+  startInference,
+} from "@/lib/inferences";
+import { loadModelGatewayConfig } from "@/lib/model-gateway/config";
+import { createDefaultModelGateway } from "@/lib/model-gateway/create-default-gateway";
 import { readVisitorIdFromRequest } from "@/lib/visitor";
 
 const createMessageSchema = z.object({
   content: z.string().trim().min(1),
 });
 
-type MessageRecord = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  createdAt: Date;
-};
-
-export type PostMessageDependencies = {
+export type PostChatDependencies = ChatInferenceDependencies & {
   readVisitorId: () => Promise<string | undefined>;
-  createUserMessage: (
-    conversationId: string,
-    visitorId: string,
-    content: string,
-  ) => Promise<MessageRecord | null>;
 };
 
-function serializeMessage(message: MessageRecord) {
-  return {
-    id: message.id,
-    role: message.role,
-    content: message.content,
-    createdAt: message.createdAt.toISOString(),
-  };
+export async function parseRequestJsonBody(request: Request) {
+  try {
+    return { body: await request.json() };
+  } catch {
+    return {
+      error: Response.json({ error: "Invalid JSON body" }, { status: 400 }),
+    };
+  }
 }
 
-export async function createPostMessageResponse(
+export async function createPostChatResponse(
   params: { conversationId: string },
   body: unknown,
-  dependencies: PostMessageDependencies,
+  dependencies: PostChatDependencies,
 ) {
   const parsed = createMessageSchema.safeParse(body);
 
@@ -50,32 +54,78 @@ export async function createPostMessageResponse(
     return Response.json({ error: "Conversation not found" }, { status: 404 });
   }
 
-  const message = await dependencies.createUserMessage(
-    params.conversationId,
-    visitorId,
-    parsed.data.content,
+  const stream = createChatInferenceStream(
+    {
+      conversationId: params.conversationId,
+      visitorId,
+      content: parsed.data.content,
+    },
+    dependencies,
   );
 
-  if (!message) {
-    return Response.json({ error: "Conversation not found" }, { status: 404 });
-  }
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    },
+  });
+}
 
-  return Response.json({ message: serializeMessage(message) }, { status: 201 });
+function createPostChatDependencies(
+  request: Request,
+  modelGateway: ChatInferenceDependencies["modelGateway"],
+): PostChatDependencies {
+  const config = loadModelGatewayConfig();
+
+  return {
+    readVisitorId: async () => readVisitorIdFromRequest(request),
+    contextBudget: { maxCharacters: config.inferenceContextMaxCharacters },
+    modelGateway,
+    createUserMessage: (conversationId, visitorId, content) =>
+      createUserMessage(db, conversationId, visitorId, content),
+    getConversationMessages: (conversationId, visitorId) =>
+      getConversationMessagesForVisitor(db, conversationId, visitorId),
+    startInference: (input) => startInference(db, input),
+    createAssistantMessage: (conversationId, visitorId, content) =>
+      createAssistantMessage(db, conversationId, visitorId, content),
+    completeInference: (input) => completeInference(db, input),
+    failInference: (input) => failInference(db, input),
+  };
 }
 
 export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const parsedBody = await parseRequestJsonBody(request);
+
+  if ("error" in parsedBody && parsedBody.error) {
+    return parsedBody.error;
+  }
+
+  let modelGateway;
+
+  try {
+    modelGateway = createDefaultModelGateway();
+  } catch (error) {
+    return Response.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Model Gateway is not configured",
+      },
+      { status: 503 },
+    );
+  }
+
   const { id } = await context.params;
 
-  return createPostMessageResponse(
+  return createPostChatResponse(
     { conversationId: id },
-    await request.json(),
-    {
-      readVisitorId: async () => readVisitorIdFromRequest(request),
-      createUserMessage: (conversationId, visitorId, content) =>
-        createUserMessage(db, conversationId, visitorId, content),
-    },
+    parsedBody.body,
+    createPostChatDependencies(request, modelGateway),
   );
 }

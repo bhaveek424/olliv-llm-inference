@@ -12,6 +12,12 @@ enum MessageRole {
   assistant
 }
 
+enum InferenceStatus {
+  in_progress
+  completed
+  failed
+}
+
 model Visitor {
   id            String         @id @default(cuid())
   createdAt     DateTime       @default(now())
@@ -19,13 +25,14 @@ model Visitor {
 }
 
 model Conversation {
-  id        String    @id @default(cuid())
-  visitorId String
-  visitor   Visitor   @relation(fields: [visitorId], references: [id], onDelete: Cascade)
-  title     String?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  messages  Message[]
+  id          String       @id @default(cuid())
+  visitorId   String
+  visitor     Visitor      @relation(fields: [visitorId], references: [id], onDelete: Cascade)
+  title       String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  messages    Message[]
+  inferences  Inference[]
 
   @@index([visitorId, updatedAt])
 }
@@ -37,6 +44,23 @@ model Message {
   role           MessageRole
   content        String
   createdAt      DateTime     @default(now())
+  inference      Inference?
+
+  @@index([conversationId, createdAt])
+}
+
+model Inference {
+  id                 String           @id @default(cuid())
+  conversationId     String
+  conversation       Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  modelGateway       String
+  modelPublisher     String
+  modelId            String
+  status             InferenceStatus  @default(in_progress)
+  createdAt          DateTime         @default(now())
+  completedAt        DateTime?
+  assistantMessageId String?          @unique
+  assistantMessage   Message?         @relation(fields: [assistantMessageId], references: [id])
 
   @@index([conversationId, createdAt])
 }

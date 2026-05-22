@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 
 import { getOrCreateBrowserVisitorId } from "@/lib/browser-visitor";
+import { consumeSseStream } from "@/lib/consume-sse-stream";
 import { VISITOR_ID_HEADER } from "@/lib/visitor";
 
 type ConversationSummary = {
@@ -40,6 +41,7 @@ export function ConversationWorkspace() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [isStreaming, setIsStreaming] = useState(false);
 
   const loadConversations = useCallback(async () => {
     const response = await fetch("/api/conversations", {
@@ -100,11 +102,15 @@ export function ConversationWorkspace() {
   async function handleSendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!selectedConversationId || !draft.trim()) {
+    if (!selectedConversationId || !draft.trim() || isStreaming) {
       return;
     }
 
     setError(null);
+    setIsStreaming(true);
+
+    const content = draft;
+    setDraft("");
 
     const response = await fetch(
       `/api/conversations/${selectedConversationId}/messages`,
@@ -114,19 +120,87 @@ export function ConversationWorkspace() {
           "Content-Type": "application/json",
           ...visitorHeaders(),
         },
-        body: JSON.stringify({ content: draft }),
+        body: JSON.stringify({ content }),
       },
     );
 
     if (!response.ok) {
+      setIsStreaming(false);
+      setDraft(content);
       setError("Could not send message");
       return;
     }
 
-    const data = (await response.json()) as { message: Message };
-    setMessages((current) => [...current, data.message]);
-    setDraft("");
-    await loadConversations();
+    try {
+      let streamFailed = false;
+
+      await consumeSseStream(response, (event, data) => {
+        if (event === "user_message") {
+          const payload = data as { message: Message };
+          setMessages((current) => [...current, payload.message]);
+          return;
+        }
+
+        if (event === "text_delta") {
+          const payload = data as { delta: string };
+
+          setMessages((current) => {
+            const hasStreamingAssistant = current.some(
+              (message) => message.id === "streaming-assistant",
+            );
+
+            if (!hasStreamingAssistant) {
+              return [
+                ...current,
+                {
+                  id: "streaming-assistant",
+                  role: "assistant",
+                  content: payload.delta,
+                  createdAt: new Date().toISOString(),
+                },
+              ];
+            }
+
+            return current.map((message) =>
+              message.id === "streaming-assistant"
+                ? { ...message, content: message.content + payload.delta }
+                : message,
+            );
+          });
+          return;
+        }
+
+        if (event === "assistant_message") {
+          const payload = data as { message: Message };
+          setMessages((current) => [
+            ...current.filter((message) => message.id !== "streaming-assistant"),
+            payload.message,
+          ]);
+          return;
+        }
+
+        if (event === "error") {
+          streamFailed = true;
+          const payload = data as { error: string };
+          setMessages((current) =>
+            current.filter((message) => message.id !== "streaming-assistant"),
+          );
+          setError(payload.error);
+        }
+      });
+
+      if (!streamFailed) {
+        await loadConversations();
+      }
+    } catch {
+      setMessages((current) =>
+        current.filter((message) => message.id !== "streaming-assistant"),
+      );
+      setError("Could not stream assistant response");
+      setDraft(content);
+    } finally {
+      setIsStreaming(false);
+    }
   }
 
   return (
@@ -220,7 +294,9 @@ export function ConversationWorkspace() {
                 placeholder="Write a user message"
                 rows={3}
               />
-              <button type="submit">Send Message</button>
+              <button type="submit" disabled={isStreaming}>
+                {isStreaming ? "Streaming..." : "Send Message"}
+              </button>
             </form>
           </div>
         )}
