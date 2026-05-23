@@ -46,4 +46,29 @@ describe("NVIDIA NIM Model Gateway", () => {
       }),
     );
   });
+
+  it("passes the abort signal to the upstream fetch request", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn().mockImplementation((_url, init) => {
+      capturedSignal = init?.signal;
+      return new Promise<Response>(() => {});
+    });
+
+    const gateway = createNvidiaNimGateway({
+      apiKey: "test-key",
+      baseUrl: "https://nim.test/v1",
+      modelId: "meta/llama-3.1-8b-instruct",
+      fetchImpl: fetchMock,
+    });
+
+    const abortController = new AbortController();
+
+    void gateway.streamChatInference([{ role: "user", content: "Hi" }], {
+      signal: abortController.signal,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(capturedSignal).toBe(abortController.signal);
+  });
 });

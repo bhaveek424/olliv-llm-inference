@@ -46,11 +46,63 @@ function serializeMessage(message: ChatMessageRecord) {
   };
 }
 
+async function* iterateWithAbortSignal<T>(
+  source: AsyncIterable<T>,
+  signal?: AbortSignal,
+): AsyncGenerator<T> {
+  if (!signal) {
+    yield* source;
+    return;
+  }
+
+  const iterator = source[Symbol.asyncIterator]();
+
+  while (true) {
+    if (signal.aborted) {
+      await iterator.return?.();
+      return;
+    }
+
+    const nextResult = await Promise.race([
+      iterator.next(),
+      new Promise<IteratorResult<T>>((resolve) => {
+        if (signal.aborted) {
+          resolve({ done: true, value: undefined as T | undefined });
+          return;
+        }
+
+        signal.addEventListener(
+          "abort",
+          () => {
+            resolve({ done: true, value: undefined as T | undefined });
+          },
+          { once: true },
+        );
+      }),
+    ]);
+
+    if (signal.aborted || nextResult.done) {
+      await iterator.return?.();
+      return;
+    }
+
+    yield nextResult.value;
+  }
+}
+
+function isAbortError(error: unknown) {
+  return (
+    (error instanceof DOMException && error.name === "AbortError") ||
+    (error instanceof Error && error.name === "AbortError")
+  );
+}
+
 export function createChatInferenceStream(
   params: {
     conversationId: string;
     visitorId: string;
     content: string;
+    signal?: AbortSignal;
   },
   dependencies: ChatInferenceDependencies,
 ) {
@@ -60,6 +112,9 @@ export function createChatInferenceStream(
     async start(controller) {
       let inferenceId: string | undefined;
       let telemetryContext: InferenceTelemetryContext | undefined;
+      let startedAt = 0;
+      let assistantContent = "";
+      let cancellationHandled = false;
 
       function resolveTelemetryContext(): InferenceTelemetryContext | undefined {
         if (!inferenceId) {
@@ -75,6 +130,62 @@ export function createChatInferenceStream(
             modelId: dependencies.plannedModelMetadata.modelId,
           }
         );
+      }
+
+      async function handleCancellation() {
+        if (cancellationHandled) {
+          return;
+        }
+
+        cancellationHandled = true;
+        const context = resolveTelemetryContext();
+
+        if (!context) {
+          controller.close();
+          return;
+        }
+
+        const cancelledAt = Date.now();
+        let assistantMessageId: string | undefined;
+
+        if (assistantContent.length > 0) {
+          const assistantMessage = await dependencies.createAssistantMessage(
+            params.conversationId,
+            params.visitorId,
+            assistantContent,
+          );
+
+          if (assistantMessage) {
+            assistantMessageId = assistantMessage.id;
+
+            controller.enqueue(
+              encoder.encode(
+                encodeSseEvent("assistant_message", {
+                  message: serializeMessage(assistantMessage),
+                  inference: {
+                    id: context.inferenceId,
+                    modelGateway: context.modelGateway,
+                    modelPublisher: context.modelPublisher,
+                    modelId: context.modelId,
+                  },
+                  cancelled: true,
+                }),
+              ),
+            );
+          }
+        }
+
+        dispatchInferenceTelemetry(
+          dependencies.inferenceTelemetry.emitCancelled({
+            context,
+            latencyMs: cancelledAt - startedAt,
+            occurredAt: new Date(cancelledAt),
+            assistantMessageId,
+            outputContent: assistantContent || undefined,
+          }),
+        );
+
+        controller.close();
       }
 
       async function emitError(error: unknown) {
@@ -102,6 +213,12 @@ export function createChatInferenceStream(
         controller.close();
       }
 
+      const onAbort = () => {
+        void handleCancellation();
+      };
+
+      params.signal?.addEventListener("abort", onAbort, { once: true });
+
       try {
         const userMessage = await dependencies.createUserMessage(
           params.conversationId,
@@ -127,6 +244,11 @@ export function createChatInferenceStream(
           ),
         );
 
+        if (params.signal?.aborted) {
+          await handleCancellation();
+          return;
+        }
+
         const conversationMessages = await dependencies.getConversationMessages(
           params.conversationId,
           params.visitorId,
@@ -142,20 +264,23 @@ export function createChatInferenceStream(
           return;
         }
 
+        if (params.signal?.aborted) {
+          await handleCancellation();
+          return;
+        }
+
         const inferenceContext = buildInferenceContext(
           conversationMessages,
           dependencies.contextBudget,
         );
-        const startedAt = Date.now();
+        startedAt = Date.now();
         inferenceId = (dependencies.createInferenceId ?? createInferenceId)();
-        const inferenceResult =
-          await dependencies.modelGateway.streamChatInference(inferenceContext);
         telemetryContext = {
           inferenceId,
           conversationId: params.conversationId,
-          modelGateway: inferenceResult.metadata.modelGateway,
-          modelPublisher: inferenceResult.metadata.modelPublisher,
-          modelId: inferenceResult.metadata.modelId,
+          modelGateway: dependencies.plannedModelMetadata.modelGateway,
+          modelPublisher: dependencies.plannedModelMetadata.modelPublisher,
+          modelId: dependencies.plannedModelMetadata.modelId,
         };
 
         dispatchInferenceTelemetry(
@@ -166,10 +291,39 @@ export function createChatInferenceStream(
           ),
         );
 
-        let assistantContent = "";
+        const inferenceResult = await dependencies.modelGateway.streamChatInference(
+          inferenceContext,
+          { signal: params.signal },
+        );
+
+        if (cancellationHandled) {
+          return;
+        }
+
+        if (params.signal?.aborted) {
+          await handleCancellation();
+          return;
+        }
+
+        telemetryContext = {
+          inferenceId,
+          conversationId: params.conversationId,
+          modelGateway: inferenceResult.metadata.modelGateway,
+          modelPublisher: inferenceResult.metadata.modelPublisher,
+          modelId: inferenceResult.metadata.modelId,
+        };
+
         let firstTokenAt: number | undefined;
 
-        for await (const chunk of inferenceResult.stream) {
+        for await (const chunk of iterateWithAbortSignal(
+          inferenceResult.stream,
+          params.signal,
+        )) {
+          if (params.signal?.aborted || cancellationHandled) {
+            await handleCancellation();
+            return;
+          }
+
           if (firstTokenAt === undefined) {
             firstTokenAt = Date.now();
             dispatchInferenceTelemetry(
@@ -187,6 +341,13 @@ export function createChatInferenceStream(
               encodeSseEvent("text_delta", { delta: chunk }),
             ),
           );
+        }
+
+        if (params.signal?.aborted || cancellationHandled) {
+          if (!cancellationHandled) {
+            await handleCancellation();
+          }
+          return;
         }
 
         const assistantMessage = await dependencies.createAssistantMessage(
@@ -230,7 +391,16 @@ export function createChatInferenceStream(
         );
         controller.close();
       } catch (error) {
+        if (params.signal?.aborted || isAbortError(error) || cancellationHandled) {
+          if (!cancellationHandled) {
+            await handleCancellation();
+          }
+          return;
+        }
+
         await emitError(error);
+      } finally {
+        params.signal?.removeEventListener("abort", onAbort);
       }
     },
   });

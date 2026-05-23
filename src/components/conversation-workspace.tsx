@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { getOrCreateBrowserVisitorId } from "@/lib/browser-visitor";
 import { consumeSseStream } from "@/lib/consume-sse-stream";
@@ -42,6 +42,7 @@ export function ConversationWorkspace() {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const loadConversations = useCallback(async () => {
     const response = await fetch("/api/conversations", {
@@ -54,7 +55,7 @@ export function ConversationWorkspace() {
     }
 
     const data = (await response.json()) as { conversations: ConversationSummary[] };
-    setConversations(data.conversations);
+    setConversations(data.conversations ?? []);
   }, []);
 
   const loadConversation = useCallback(async (conversationId: string) => {
@@ -99,6 +100,10 @@ export function ConversationWorkspace() {
     await loadConversation(data.id);
   }
 
+  async function handleCancelResponse() {
+    abortControllerRef.current?.abort();
+  }
+
   async function handleSendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
@@ -112,6 +117,9 @@ export function ConversationWorkspace() {
     const content = draft;
     setDraft("");
 
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
+
     const response = await fetch(
       `/api/conversations/${selectedConversationId}/messages`,
       {
@@ -121,6 +129,7 @@ export function ConversationWorkspace() {
           ...visitorHeaders(),
         },
         body: JSON.stringify({ content }),
+        signal: abortController.signal,
       },
     );
 
@@ -171,7 +180,7 @@ export function ConversationWorkspace() {
         }
 
         if (event === "assistant_message") {
-          const payload = data as { message: Message };
+          const payload = data as { message: Message; cancelled?: boolean };
           setMessages((current) => [
             ...current.filter((message) => message.id !== "streaming-assistant"),
             payload.message,
@@ -192,13 +201,22 @@ export function ConversationWorkspace() {
       if (!streamFailed) {
         await loadConversations();
       }
-    } catch {
-      setMessages((current) =>
-        current.filter((message) => message.id !== "streaming-assistant"),
-      );
-      setError("Could not stream assistant response");
-      setDraft(content);
+    } catch (error) {
+      const wasCancelled =
+        error instanceof DOMException && error.name === "AbortError";
+
+      if (wasCancelled && selectedConversationId) {
+        await loadConversation(selectedConversationId);
+        await loadConversations();
+      } else {
+        setMessages((current) =>
+          current.filter((message) => message.id !== "streaming-assistant"),
+        );
+        setError("Could not stream assistant response");
+        setDraft(content);
+      }
     } finally {
+      abortControllerRef.current = null;
       setIsStreaming(false);
     }
   }
@@ -297,6 +315,15 @@ export function ConversationWorkspace() {
               <button type="submit" disabled={isStreaming}>
                 {isStreaming ? "Streaming..." : "Send Message"}
               </button>
+              {isStreaming ? (
+                <button
+                  type="button"
+                  className="cancel-response-button"
+                  onClick={() => void handleCancelResponse()}
+                >
+                  Cancel Response
+                </button>
+              ) : null}
             </form>
           </div>
         )}

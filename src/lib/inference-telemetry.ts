@@ -37,6 +37,16 @@ export type InferenceTelemetryClient = {
     error: unknown;
     occurredAt?: Date;
   }) => Promise<void>;
+  emitCancelled: (input: {
+    context: InferenceTelemetryContext;
+    latencyMs: number;
+    occurredAt?: Date;
+    assistantMessageId?: string;
+    inputTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+    outputContent?: string;
+  }) => Promise<void>;
 };
 
 export function createInferenceTelemetry(deps: {
@@ -143,6 +153,45 @@ export function createInferenceTelemetry(deps: {
         errorType,
         errorPreview: preview,
         errorRedaction: redaction,
+      });
+    },
+    async emitCancelled({
+      context,
+      latencyMs,
+      occurredAt = new Date(),
+      assistantMessageId,
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      outputContent,
+    }) {
+      const outputPreviewFields = outputContent
+        ? (() => {
+            const { preview, redaction } = buildTelemetryPreview(outputContent);
+
+            return {
+              outputPreview: preview,
+              outputRedaction: redaction,
+            };
+          })()
+        : {};
+
+      await deps.deliver({
+        schemaVersion: 1,
+        eventId: randomUUID(),
+        eventType: "inference.cancelled",
+        inferenceId: context.inferenceId,
+        conversationId: context.conversationId,
+        occurredAt: occurredAt.toISOString(),
+        modelGateway: context.modelGateway,
+        modelPublisher: context.modelPublisher,
+        modelId: context.modelId,
+        latencyMs,
+        assistantMessageId,
+        inputTokens,
+        outputTokens,
+        totalTokens,
+        ...outputPreviewFields,
       });
     },
   };

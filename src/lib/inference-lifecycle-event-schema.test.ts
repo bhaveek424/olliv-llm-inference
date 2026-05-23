@@ -76,6 +76,25 @@ describe("parseInferenceLifecycleEventPayload", () => {
     expect(missingErrorPreview.success).toBe(false);
   });
 
+  it("accepts inference.cancelled with latencyMs", () => {
+    const result = parseInferenceLifecycleEventPayload({
+      ...sharedFields,
+      eventType: "inference.cancelled",
+      latencyMs: 500,
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects inference.cancelled without latencyMs", () => {
+    const result = parseInferenceLifecycleEventPayload({
+      ...sharedFields,
+      eventType: "inference.cancelled",
+    });
+
+    expect(result.success).toBe(false);
+  });
+
   it("accepts optional telemetry preview fields and redaction metadata", () => {
     const started = parseInferenceLifecycleEventPayload({
       ...sharedFields,

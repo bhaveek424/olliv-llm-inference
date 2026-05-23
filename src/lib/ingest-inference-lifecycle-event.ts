@@ -76,6 +76,9 @@ export async function ingestInferenceLifecycleEvent(
     case "inference.failed":
       await updateFailedInference(db, event, occurredAt);
       break;
+    case "inference.cancelled":
+      await updateCancelledInference(db, event, occurredAt);
+      break;
   }
 
   return { status: "created", eventId: event.eventId };
@@ -193,6 +196,31 @@ async function updateFailedInference(
     data: {
       status: "failed",
       completedAt: occurredAt,
+      metadata: await buildMergedMetadataUpdate(db, event.inferenceId, event),
+    },
+  });
+}
+
+async function updateCancelledInference(
+  db: IngestDb,
+  event: Extract<
+    InferenceLifecycleEventPayload,
+    { eventType: "inference.cancelled" }
+  >,
+  occurredAt: Date,
+) {
+  await ensureInferenceExists(db, event, occurredAt);
+
+  await db.inference.update({
+    where: { id: event.inferenceId },
+    data: {
+      status: "cancelled",
+      completedAt: occurredAt,
+      latencyMs: event.latencyMs,
+      assistantMessageId: event.assistantMessageId,
+      inputTokens: event.inputTokens,
+      outputTokens: event.outputTokens,
+      totalTokens: event.totalTokens,
       metadata: await buildMergedMetadataUpdate(db, event.inferenceId, event),
     },
   });

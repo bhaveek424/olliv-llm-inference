@@ -16,6 +16,7 @@ enum InferenceStatus {
   in_progress
   completed
   failed
+  cancelled
 }
 
 enum TelemetryOutboxStatus {

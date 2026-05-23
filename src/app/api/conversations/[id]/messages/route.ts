@@ -54,7 +54,7 @@ export async function parseRequestJsonBody(request: Request) {
 }
 
 export async function createPostChatResponse(
-  params: { conversationId: string },
+  params: { conversationId: string; signal?: AbortSignal },
   body: unknown,
   dependencies: PostChatDependencies,
 ) {
@@ -75,6 +75,7 @@ export async function createPostChatResponse(
       conversationId: params.conversationId,
       visitorId,
       content: parsed.data.content,
+      signal: params.signal,
     },
     dependencies,
   );
@@ -143,7 +144,7 @@ export async function POST(
   const { id } = await context.params;
 
   return createPostChatResponse(
-    { conversationId: id },
+    { conversationId: id, signal: request.signal },
     parsedBody.body,
     createPostChatDependencies(request, modelGateway),
   );

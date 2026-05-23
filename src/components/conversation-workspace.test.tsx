@@ -187,14 +187,15 @@ describe("ConversationWorkspace", () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/conversations/conversation-1/messages",
-      {
+      expect.objectContaining({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           [VISITOR_ID_HEADER]: "visitor-1",
         },
         body: JSON.stringify({ content: "Hello there" }),
-      },
+        signal: expect.any(AbortSignal),
+      }),
     );
   });
 
@@ -265,5 +266,161 @@ describe("ConversationWorkspace", () => {
 
     expect(screen.queryByText("partial")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Message")).toHaveValue("");
+  });
+
+  it("shows a cancel action while streaming and reloads the Conversation after cancellation", async () => {
+    localStorage.setItem(VISITOR_ID_STORAGE_KEY, "visitor-1");
+
+    function createAbortableSseResponse(
+      events: Array<{ event: string; data: unknown }>,
+      signal?: AbortSignal,
+    ) {
+      const body = events
+        .map(
+          (entry) =>
+            `event: ${entry.event}\ndata: ${JSON.stringify(entry.data)}\n\n`,
+        )
+        .join("");
+
+      return {
+        ok: true,
+        headers: {
+          get: (name: string) =>
+            name.toLowerCase() === "content-type" ? "text/event-stream" : null,
+        },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(body));
+            signal?.addEventListener(
+              "abort",
+              () => {
+                controller.error(
+                  new DOMException("The operation was aborted", "AbortError"),
+                );
+              },
+              { once: true },
+            );
+          },
+        }),
+      };
+    }
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          conversations: [
+            {
+              id: "conversation-1",
+              title: null,
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: "conversation-1", messages: [] }),
+      })
+      .mockImplementationOnce((_url, init?: RequestInit) =>
+        Promise.resolve(
+          createAbortableSseResponse(
+            [
+              {
+                event: "user_message",
+                data: {
+                  message: {
+                    id: "message-user-1",
+                    role: "user",
+                    content: "Hello there",
+                    createdAt: "2026-01-01T00:00:00.000Z",
+                  },
+                },
+              },
+              { event: "text_delta", data: { delta: "Partial" } },
+            ],
+            init?.signal ?? undefined,
+          ),
+        ),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: "conversation-1",
+          messages: [
+            {
+              id: "message-user-1",
+              role: "user",
+              content: "Hello there",
+              createdAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+              id: "message-assistant-partial",
+              role: "assistant",
+              content: "Partial",
+              createdAt: "2026-01-01T00:00:01.000Z",
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          conversations: [
+            {
+              id: "conversation-1",
+              title: null,
+              updatedAt: "2026-01-02T00:00:00.000Z",
+            },
+          ],
+        }),
+      });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<ConversationWorkspace />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Conversation conversa" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Conversation conversa" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Message")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Message"), {
+      target: { value: "Hello there" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send Message" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Cancel Response" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Partial")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel Response" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Cancel Response" }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("Partial")).toBeInTheDocument();
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/conversations/conversation-1",
+      expect.objectContaining({
+        headers: { [VISITOR_ID_HEADER]: "visitor-1" },
+      }),
+    );
   });
 });

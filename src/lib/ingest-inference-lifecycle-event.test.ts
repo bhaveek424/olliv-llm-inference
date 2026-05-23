@@ -481,4 +481,36 @@ describe("ingestInferenceLifecycleEvent", () => {
       },
     });
   });
+
+  it("stores inference.cancelled events and marks the normalized Inference cancelled", async () => {
+    const { db, rawEvents, inferences } = createMockDb();
+
+    await ingestInferenceLifecycleEvent(db, createStartedPayload());
+    await ingestInferenceLifecycleEvent(db, {
+      ...createStartedPayload(),
+      eventId: "event-cancelled-1",
+      eventType: "inference.cancelled",
+      occurredAt: "2026-01-01T00:00:02.000Z",
+      latencyMs: 1500,
+      assistantMessageId: "message-assistant-partial",
+      outputPreview: "Partial response",
+      outputRedaction: { applied: false, matchedCategories: [] },
+    });
+
+    expect(rawEvents).toHaveLength(2);
+    expect(rawEvents[1]).toMatchObject({
+      eventId: "event-cancelled-1",
+      eventType: "inference.cancelled",
+    });
+    expect(inferences.get("inference-1")).toMatchObject({
+      status: "cancelled",
+      completedAt: new Date("2026-01-01T00:00:02.000Z"),
+      latencyMs: 1500,
+      assistantMessageId: "message-assistant-partial",
+      metadata: {
+        outputPreview: "Partial response",
+        outputRedaction: { applied: false, matchedCategories: [] },
+      },
+    });
+  });
 });

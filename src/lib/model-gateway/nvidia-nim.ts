@@ -26,7 +26,7 @@ export function createNvidiaNimGateway(
   const fetchImpl = config.fetchImpl ?? fetch;
 
   return {
-    async streamChatInference(messages) {
+    async streamChatInference(messages, options) {
       const metadata: ModelGatewayMetadata = {
         modelGateway: "nvidia-nim",
         modelPublisher: modelPublisherFromModelId(config.modelId),
@@ -45,6 +45,7 @@ export function createNvidiaNimGateway(
           messages,
           stream: true,
         }),
+        signal: options?.signal,
       });
 
       if (!response.ok || !response.body) {
@@ -53,54 +54,92 @@ export function createNvidiaNimGateway(
 
       return {
         metadata,
-        stream: parseOpenAiStream(response.body),
+        stream: parseOpenAiStream(response.body, options?.signal),
       };
     },
   };
 }
 
-async function* parseOpenAiStream(body: ReadableStream<Uint8Array>) {
+async function* parseOpenAiStream(
+  body: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
 
-  while (true) {
-    const { done, value } = await reader.read();
-
-    if (done) {
-      break;
-    }
-
-    buffer += decoder.decode(value, { stream: true });
-
+  try {
     while (true) {
-      const boundary = buffer.indexOf("\n\n");
-
-      if (boundary === -1) {
+      if (signal?.aborted) {
         break;
       }
 
-      const rawEvent = buffer.slice(0, boundary);
-      buffer = buffer.slice(boundary + 2);
+      const { done, value } = await readWithAbortSignal(reader, signal);
 
-      for (const line of rawEvent.split("\n")) {
-        if (!line.startsWith("data: ")) {
-          continue;
+      if (done) {
+        break;
+      }
+
+      buffer += decoder.decode(value, { stream: true });
+
+      while (true) {
+        const boundary = buffer.indexOf("\n\n");
+
+        if (boundary === -1) {
+          break;
         }
 
-        const payload = line.slice(6).trim();
+        const rawEvent = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
 
-        if (!payload || payload === "[DONE]") {
-          continue;
-        }
+        for (const line of rawEvent.split("\n")) {
+          if (!line.startsWith("data: ")) {
+            continue;
+          }
 
-        const chunk = JSON.parse(payload) as OpenAiStreamChunk;
-        const content = chunk.choices?.[0]?.delta?.content;
+          const payload = line.slice(6).trim();
 
-        if (content) {
-          yield content;
+          if (!payload || payload === "[DONE]") {
+            continue;
+          }
+
+          const chunk = JSON.parse(payload) as OpenAiStreamChunk;
+          const content = chunk.choices?.[0]?.delta?.content;
+
+          if (content) {
+            yield content;
+          }
         }
       }
     }
+  } finally {
+    await reader.cancel().catch(() => undefined);
   }
+}
+
+async function readWithAbortSignal(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal?: AbortSignal,
+) {
+  if (!signal) {
+    return reader.read();
+  }
+
+  if (signal.aborted) {
+    return { done: true as const, value: undefined };
+  }
+
+  return Promise.race([
+    reader.read(),
+    new Promise<ReadableStreamReadResult<Uint8Array>>((resolve) => {
+      signal.addEventListener(
+        "abort",
+        () => {
+          void reader.cancel().catch(() => undefined);
+          resolve({ done: true, value: undefined });
+        },
+        { once: true },
+      );
+    }),
+  ]);
 }

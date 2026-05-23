@@ -14,8 +14,13 @@ export type StreamChatInferenceResult = {
   stream: AsyncIterable<string>;
 };
 
+export type StreamChatInferenceOptions = {
+  signal?: AbortSignal;
+};
+
 export interface ModelGateway {
   streamChatInference(
     messages: ChatMessage[],
+    options?: StreamChatInferenceOptions,
   ): Promise<StreamChatInferenceResult>;
 }

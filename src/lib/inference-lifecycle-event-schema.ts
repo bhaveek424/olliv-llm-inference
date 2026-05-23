@@ -61,11 +61,26 @@ const inferenceFailedLifecycleEventSchema = z
   })
   .passthrough();
 
+const inferenceCancelledLifecycleEventSchema = z
+  .object({
+    ...sharedLifecycleFields,
+    eventType: z.literal("inference.cancelled"),
+    latencyMs: z.number().int().nonnegative(),
+    assistantMessageId: z.string().min(1).optional(),
+    inputTokens: z.number().int().nonnegative().optional(),
+    outputTokens: z.number().int().nonnegative().optional(),
+    totalTokens: z.number().int().nonnegative().optional(),
+    outputPreview: z.string().optional(),
+    outputRedaction: redactionMetadataSchema.optional(),
+  })
+  .passthrough();
+
 export const inferenceLifecycleEventSchema = z.discriminatedUnion("eventType", [
   inferenceStartedLifecycleEventSchema,
   inferenceFirstTokenLifecycleEventSchema,
   inferenceCompletedLifecycleEventSchema,
   inferenceFailedLifecycleEventSchema,
+  inferenceCancelledLifecycleEventSchema,
 ]);
 
 export type InferenceLifecycleEventPayload = z.infer<

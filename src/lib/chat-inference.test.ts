@@ -331,20 +331,22 @@ describe("createChatInferenceStream", () => {
       event: "error",
       data: { error: "NVIDIA NIM unavailable" },
     });
-    expect(events).toEqual([
-      {
-        eventType: "inference.failed",
-        payload: expect.objectContaining({
-          inferenceId: "inference-1",
-          conversationId: "conversation-1",
-          errorType: "Error",
-          errorPreview: "NVIDIA NIM unavailable",
-          modelGateway: "nvidia-nim",
-          modelPublisher: "meta",
-          modelId: "meta/llama-3.1-8b-instruct",
-        }),
-      },
+    expect(events.map((event) => event.eventType)).toEqual([
+      "inference.started",
+      "inference.failed",
     ]);
+    expect(events[1]).toEqual({
+      eventType: "inference.failed",
+      payload: expect.objectContaining({
+        inferenceId: "inference-1",
+        conversationId: "conversation-1",
+        errorType: "Error",
+        errorPreview: "NVIDIA NIM unavailable",
+        modelGateway: "nvidia-nim",
+        modelPublisher: "meta",
+        modelId: "meta/llama-3.1-8b-instruct",
+      }),
+    });
   });
 
   it("returns the provider error over SSE even while started telemetry is still delivering", async () => {
@@ -540,6 +542,525 @@ describe("createChatInferenceStream", () => {
     expect(failedEvent?.payload.errorRedaction).toEqual({
       applied: true,
       matchedCategories: ["email"],
+    });
+  });
+
+  it("emits inference.cancelled and does not create an assistant Message when cancelled before any streamed content", async () => {
+    let abortStream!: () => void;
+    const abortGate = new Promise<void>((resolve) => {
+      abortStream = resolve;
+    });
+    let releaseGateway!: () => void;
+    const gatewayReadyGate = new Promise<void>((resolve) => {
+      releaseGateway = resolve;
+    });
+
+    const gateway: ModelGateway = {
+      streamChatInference: async () => {
+        await gatewayReadyGate;
+
+        return {
+          metadata: {
+            modelGateway: "nvidia-nim",
+            modelPublisher: "meta",
+            modelId: "meta/llama-3.1-8b-instruct",
+          },
+          stream: (async function* () {
+            await abortGate;
+            yield "too late";
+          })(),
+        };
+      },
+    };
+
+    const { inferenceTelemetry, events } = createTelemetryRecorder();
+    let assistantMessageCreated = false;
+    const abortController = new AbortController();
+
+    const response = new Response(
+      createChatInferenceStream(
+        {
+          conversationId: "conversation-1",
+          visitorId: "visitor-1",
+          content: "Hi there",
+          signal: abortController.signal,
+        },
+        {
+          contextBudget: { maxCharacters: 1000 },
+          modelGateway: gateway,
+          inferenceTelemetry,
+          createInferenceId: () => "inference-1",
+          createUserMessage: async () => ({
+            id: "message-user-1",
+            role: "user",
+            content: "Hi there",
+            createdAt: new Date("2026-01-01T00:00:00.000Z"),
+          }),
+          getConversationMessages: async () => [
+            { role: "user", content: "Hi there" },
+          ],
+          createAssistantMessage: async () => {
+            assistantMessageCreated = true;
+            return {
+              id: "message-assistant-1",
+              role: "assistant",
+              content: "too late",
+              createdAt: new Date("2026-01-01T00:00:01.000Z"),
+            };
+          },
+          plannedModelMetadata: defaultPlannedModelMetadata,
+        },
+      ),
+    );
+
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let sawUserMessage = false;
+
+    while (!sawUserMessage) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+
+      if (decoder.decode(value).includes("user_message")) {
+        sawUserMessage = true;
+      }
+    }
+
+    releaseGateway();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    abortController.abort();
+
+    while (true) {
+      const { done } = await reader.read();
+      if (done) {
+        break;
+      }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(assistantMessageCreated).toBe(false);
+    expect(events.map((event) => event.eventType)).toEqual([
+      "inference.started",
+      "inference.cancelled",
+    ]);
+    expect(events[1]?.payload).toMatchObject({
+      inferenceId: "inference-1",
+      latencyMs: expect.any(Number),
+      occurredAt: expect.any(String),
+      modelGateway: "nvidia-nim",
+      modelPublisher: "meta",
+      modelId: "meta/llama-3.1-8b-instruct",
+    });
+
+    abortStream();
+  });
+
+  it("does not emit a malformed inference.started after inference.cancelled when abort races provider setup", async () => {
+    let releaseGateway!: () => void;
+    const gatewayGate = new Promise<void>((resolve) => {
+      releaseGateway = resolve;
+    });
+    let releaseConversationMessages!: () => void;
+    const conversationMessagesGate = new Promise<void>((resolve) => {
+      releaseConversationMessages = resolve;
+    });
+
+    const gateway: ModelGateway = {
+      streamChatInference: async () => {
+        await gatewayGate;
+
+        return {
+          metadata: {
+            modelGateway: "nvidia-nim",
+            modelPublisher: "meta",
+            modelId: "meta/llama-3.1-8b-instruct",
+          },
+          stream: (async function* () {
+            yield "too late";
+          })(),
+        };
+      },
+    };
+
+    const { inferenceTelemetry, events } = createTelemetryRecorder();
+    const abortController = new AbortController();
+
+    const response = new Response(
+      createChatInferenceStream(
+        {
+          conversationId: "conversation-1",
+          visitorId: "visitor-1",
+          content: "Hi there",
+          signal: abortController.signal,
+        },
+        {
+          contextBudget: { maxCharacters: 1000 },
+          modelGateway: gateway,
+          inferenceTelemetry,
+          createInferenceId: () => "inference-1",
+          createUserMessage: async () => ({
+            id: "message-user-1",
+            role: "user",
+            content: "Hi there",
+            createdAt: new Date("2026-01-01T00:00:00.000Z"),
+          }),
+          getConversationMessages: async () => {
+            await conversationMessagesGate;
+            return [{ role: "user", content: "Hi there" }];
+          },
+          createAssistantMessage: async () => null,
+          plannedModelMetadata: defaultPlannedModelMetadata,
+        },
+      ),
+    );
+
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let sawUserMessage = false;
+
+    while (!sawUserMessage) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+
+      if (decoder.decode(value).includes("user_message")) {
+        sawUserMessage = true;
+      }
+    }
+
+    releaseConversationMessages();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    abortController.abort();
+
+    while (true) {
+      const { done } = await reader.read();
+      if (done) {
+        break;
+      }
+    }
+
+    releaseGateway();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(events.map((event) => event.eventType)).toEqual([
+      "inference.started",
+      "inference.cancelled",
+    ]);
+    expect(events).toHaveLength(2);
+    expect(events[0]?.payload).toMatchObject({
+      inferenceId: "inference-1",
+    });
+    expect(events[1]?.payload).toMatchObject({
+      inferenceId: "inference-1",
+    });
+  });
+
+  it("passes the abort signal to the model gateway", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const gateway: ModelGateway = {
+      streamChatInference: async (_messages, options) => {
+        capturedSignal = options?.signal;
+
+        return {
+          metadata: {
+            modelGateway: "nvidia-nim",
+            modelPublisher: "meta",
+            modelId: "meta/llama-3.1-8b-instruct",
+          },
+          stream: (async function* () {
+            yield "Hello";
+          })(),
+        };
+      },
+    };
+
+    const abortController = new AbortController();
+    const { inferenceTelemetry } = createTelemetryRecorder();
+
+    const response = new Response(
+      createChatInferenceStream(
+        {
+          conversationId: "conversation-1",
+          visitorId: "visitor-1",
+          content: "Hi there",
+          signal: abortController.signal,
+        },
+        {
+          contextBudget: { maxCharacters: 1000 },
+          modelGateway: gateway,
+          inferenceTelemetry,
+          createUserMessage: async () => ({
+            id: "message-user-1",
+            role: "user",
+            content: "Hi there",
+            createdAt: new Date("2026-01-01T00:00:00.000Z"),
+          }),
+          getConversationMessages: async () => [
+            { role: "user", content: "Hi there" },
+          ],
+          createAssistantMessage: async () => ({
+            id: "message-assistant-1",
+            role: "assistant",
+            content: "Hello",
+            createdAt: new Date("2026-01-01T00:00:01.000Z"),
+          }),
+          plannedModelMetadata: defaultPlannedModelMetadata,
+        },
+      ),
+    );
+
+    await readSseEvents(response);
+
+    expect(capturedSignal).toBe(abortController.signal);
+  });
+
+  it("persists a partial assistant Message and emits preview metadata when cancelled after streamed content", async () => {
+    const gateway: ModelGateway = {
+      streamChatInference: async () => ({
+        metadata: {
+          modelGateway: "nvidia-nim",
+          modelPublisher: "meta",
+          modelId: "meta/llama-3.1-8b-instruct",
+        },
+        stream: (async function* () {
+          yield "Partial";
+          yield " response";
+          await new Promise(() => {});
+        })(),
+      }),
+    };
+
+    const { inferenceTelemetry, events } = createTelemetryRecorder();
+    let savedAssistantContent: string | undefined;
+    const abortController = new AbortController();
+
+    const response = new Response(
+      createChatInferenceStream(
+        {
+          conversationId: "conversation-1",
+          visitorId: "visitor-1",
+          content: "Hi there",
+          signal: abortController.signal,
+        },
+        {
+          contextBudget: { maxCharacters: 1000 },
+          modelGateway: gateway,
+          inferenceTelemetry,
+          createInferenceId: () => "inference-1",
+          createUserMessage: async () => ({
+            id: "message-user-1",
+            role: "user",
+            content: "Hi there",
+            createdAt: new Date("2026-01-01T00:00:00.000Z"),
+          }),
+          getConversationMessages: async () => [
+            { role: "user", content: "Hi there" },
+          ],
+          createAssistantMessage: async (_conversationId, _visitorId, content) => {
+            savedAssistantContent = content;
+            return {
+              id: "message-assistant-partial",
+              role: "assistant",
+              content,
+              createdAt: new Date("2026-01-01T00:00:01.000Z"),
+            };
+          },
+          plannedModelMetadata: defaultPlannedModelMetadata,
+        },
+      ),
+    );
+
+    const sseEvents = await readSseEvents(response, {
+      onEvent: async (event) => {
+        if (
+          event.event === "text_delta" &&
+          (event.data as { delta: string }).delta === " response"
+        ) {
+          abortController.abort();
+        }
+      },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(savedAssistantContent).toBe("Partial response");
+    expect(sseEvents).toContainEqual({
+      event: "assistant_message",
+      data: {
+        message: {
+          id: "message-assistant-partial",
+          role: "assistant",
+          content: "Partial response",
+          createdAt: "2026-01-01T00:00:01.000Z",
+        },
+        inference: {
+          id: "inference-1",
+          modelGateway: "nvidia-nim",
+          modelPublisher: "meta",
+          modelId: "meta/llama-3.1-8b-instruct",
+        },
+        cancelled: true,
+      },
+    });
+    expect(events.map((event) => event.eventType)).toEqual([
+      "inference.started",
+      "inference.first_token",
+      "inference.cancelled",
+    ]);
+    expect(events[2]?.payload).toMatchObject({
+      inferenceId: "inference-1",
+      assistantMessageId: "message-assistant-partial",
+      latencyMs: expect.any(Number),
+      occurredAt: expect.any(String),
+      outputPreview: "Partial response",
+    });
+  });
+
+  it("allows the Conversation to continue after cancellation", async () => {
+    const conversationMessages: Array<{ role: "user" | "assistant"; content: string }> =
+      [];
+
+    const gateway: ModelGateway = {
+      streamChatInference: async () => ({
+        metadata: {
+          modelGateway: "nvidia-nim",
+          modelPublisher: "meta",
+          modelId: "meta/llama-3.1-8b-instruct",
+        },
+        stream: (async function* () {
+          yield "Partial";
+          await new Promise(() => {});
+        })(),
+      }),
+    };
+
+    const { inferenceTelemetry } = createTelemetryRecorder();
+    const abortController = new AbortController();
+
+    const cancelledResponse = new Response(
+      createChatInferenceStream(
+        {
+          conversationId: "conversation-1",
+          visitorId: "visitor-1",
+          content: "First question",
+          signal: abortController.signal,
+        },
+        {
+          contextBudget: { maxCharacters: 1000 },
+          modelGateway: gateway,
+          inferenceTelemetry,
+          createInferenceId: () => "inference-1",
+          createUserMessage: async (_conversationId, _visitorId, content) => {
+            conversationMessages.push({ role: "user", content });
+            return {
+              id: "message-user-1",
+              role: "user",
+              content,
+              createdAt: new Date("2026-01-01T00:00:00.000Z"),
+            };
+          },
+          getConversationMessages: async () => [...conversationMessages],
+          createAssistantMessage: async (_conversationId, _visitorId, content) => {
+            conversationMessages.push({ role: "assistant", content });
+            return {
+              id: "message-assistant-partial",
+              role: "assistant",
+              content,
+              createdAt: new Date("2026-01-01T00:00:01.000Z"),
+            };
+          },
+          plannedModelMetadata: defaultPlannedModelMetadata,
+        },
+      ),
+    );
+
+    await readSseEvents(cancelledResponse, {
+      onEvent: async (event) => {
+        if (event.event === "text_delta") {
+          abortController.abort();
+        }
+      },
+    });
+
+    const followUpGateway: ModelGateway = {
+      streamChatInference: async (messages) => {
+        expect(messages).toEqual([
+          { role: "user", content: "First question" },
+          { role: "assistant", content: "Partial" },
+          { role: "user", content: "Follow up" },
+        ]);
+
+        return {
+          metadata: {
+            modelGateway: "nvidia-nim",
+            modelPublisher: "meta",
+            modelId: "meta/llama-3.1-8b-instruct",
+          },
+          stream: (async function* () {
+            yield "Done";
+          })(),
+        };
+      },
+    };
+
+    const followUpResponse = new Response(
+      createChatInferenceStream(
+        {
+          conversationId: "conversation-1",
+          visitorId: "visitor-1",
+          content: "Follow up",
+        },
+        {
+          contextBudget: { maxCharacters: 1000 },
+          modelGateway: followUpGateway,
+          inferenceTelemetry,
+          createInferenceId: () => "inference-2",
+          createUserMessage: async (_conversationId, _visitorId, content) => {
+            conversationMessages.push({ role: "user", content });
+            return {
+              id: "message-user-2",
+              role: "user",
+              content,
+              createdAt: new Date("2026-01-01T00:00:02.000Z"),
+            };
+          },
+          getConversationMessages: async () => [...conversationMessages],
+          createAssistantMessage: async (_conversationId, _visitorId, content) => {
+            conversationMessages.push({ role: "assistant", content });
+            return {
+              id: "message-assistant-2",
+              role: "assistant",
+              content,
+              createdAt: new Date("2026-01-01T00:00:03.000Z"),
+            };
+          },
+          plannedModelMetadata: defaultPlannedModelMetadata,
+        },
+      ),
+    );
+
+    const followUpEvents = await readSseEvents(followUpResponse);
+
+    expect(followUpEvents).toContainEqual({
+      event: "assistant_message",
+      data: {
+        message: {
+          id: "message-assistant-2",
+          role: "assistant",
+          content: "Done",
+          createdAt: "2026-01-01T00:00:03.000Z",
+        },
+        inference: {
+          id: "inference-2",
+          modelGateway: "nvidia-nim",
+          modelPublisher: "meta",
+          modelId: "meta/llama-3.1-8b-instruct",
+        },
+      },
     });
   });
 
