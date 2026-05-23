@@ -47,4 +47,52 @@ describe("parseInferenceLifecycleEventPayload", () => {
     expect(missingAssistantMessageId.success).toBe(false);
     expect(missingLatency.success).toBe(false);
   });
+
+  it("accepts inference.failed with error type and preview fields", () => {
+    const result = parseInferenceLifecycleEventPayload({
+      ...sharedFields,
+      eventType: "inference.failed",
+      errorType: "Error",
+      errorPreview: "stream dropped",
+      errorRedaction: { applied: false, matchedCategories: [] },
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects inference.failed without errorType and errorPreview", () => {
+    const missingErrorType = parseInferenceLifecycleEventPayload({
+      ...sharedFields,
+      eventType: "inference.failed",
+      errorPreview: "stream dropped",
+    });
+    const missingErrorPreview = parseInferenceLifecycleEventPayload({
+      ...sharedFields,
+      eventType: "inference.failed",
+      errorType: "Error",
+    });
+
+    expect(missingErrorType.success).toBe(false);
+    expect(missingErrorPreview.success).toBe(false);
+  });
+
+  it("accepts optional telemetry preview fields and redaction metadata", () => {
+    const started = parseInferenceLifecycleEventPayload({
+      ...sharedFields,
+      eventType: "inference.started",
+      inputPreview: "Contact [REDACTED]",
+      inputRedaction: { applied: true, matchedCategories: ["email"] },
+    });
+    const completed = parseInferenceLifecycleEventPayload({
+      ...sharedFields,
+      eventType: "inference.completed",
+      assistantMessageId: "message-assistant-1",
+      latencyMs: 1000,
+      outputPreview: "Here is your summary",
+      outputRedaction: { applied: false, matchedCategories: [] },
+    });
+
+    expect(started.success).toBe(true);
+    expect(completed.success).toBe(true);
+  });
 });

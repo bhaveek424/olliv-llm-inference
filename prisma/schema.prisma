@@ -18,6 +18,12 @@ enum InferenceStatus {
   failed
 }
 
+enum TelemetryOutboxStatus {
+  pending
+  delivered
+  failed
+}
+
 model Visitor {
   id            String         @id @default(cuid())
   createdAt     DateTime       @default(now())
@@ -86,4 +92,20 @@ model InferenceEvent {
   createdAt     DateTime  @default(now())
 
   @@index([inferenceId, occurredAt])
+}
+
+model TelemetryOutbox {
+  id            String                @id @default(cuid())
+  eventId       String                @unique
+  payload       Json
+  status        TelemetryOutboxStatus @default(pending)
+  attemptCount  Int                   @default(0)
+  lastAttemptAt DateTime?
+  deliveredAt   DateTime?
+  failedAt      DateTime?
+  lastError     String?
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  @@index([status, createdAt])
 }

@@ -46,7 +46,7 @@ export async function failInference(
     failedAt?: Date;
   },
 ) {
-  await db.inference.update({
+  await db.inference.updateMany({
     where: { id: input.inferenceId },
     data: {
       status: "failed",

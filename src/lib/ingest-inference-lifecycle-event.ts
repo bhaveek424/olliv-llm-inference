@@ -4,6 +4,10 @@ import {
   parseInferenceLifecycleEventPayload,
   type InferenceLifecycleEventPayload,
 } from "@/lib/inference-lifecycle-event-schema";
+import {
+  INFERENCE_LIFECYCLE_KNOWN_PAYLOAD_KEYS,
+  sanitizeInferenceLifecycleEventForStorage,
+} from "@/lib/telemetry-redaction";
 
 export type IngestInferenceLifecycleEventResult =
   | { status: "created"; eventId: string }
@@ -28,7 +32,7 @@ export async function ingestInferenceLifecycleEvent(
     throw new InvalidInferenceLifecycleEventError("Invalid lifecycle event payload");
   }
 
-  const event = parsed.data;
+  const event = sanitizeInferenceLifecycleEventForStorage(parsed.data);
   const occurredAt = new Date(event.occurredAt);
 
   const existingEvent = await db.inferenceEvent.findUnique({
@@ -69,6 +73,9 @@ export async function ingestInferenceLifecycleEvent(
     case "inference.completed":
       await updateCompletedInference(db, event, occurredAt);
       break;
+    case "inference.failed":
+      await updateFailedInference(db, event, occurredAt);
+      break;
   }
 
   return { status: "created", eventId: event.eventId };
@@ -84,7 +91,11 @@ async function upsertStartedInference(
     select: { id: true },
   });
 
-  const metadata = extractMetadata(event);
+  const metadata = await buildMergedMetadataUpdate(
+    db,
+    event.inferenceId,
+    event,
+  );
 
   if (existing) {
     await db.inference.update({
@@ -126,12 +137,18 @@ async function updateFirstTokenInference(
 ) {
   await ensureInferenceExists(db, event, occurredAt);
 
+  const metadata = await buildMergedMetadataUpdate(
+    db,
+    event.inferenceId,
+    event,
+  );
+
   await db.inference.update({
     where: { id: event.inferenceId },
     data: {
       firstTokenAt: occurredAt,
       timeToFirstTokenMs: event.timeToFirstTokenMs,
-      ...buildMetadataUpdateFields(event),
+      ...(metadata === undefined ? {} : { metadata }),
     },
   });
 }
@@ -156,7 +173,27 @@ async function updateCompletedInference(
       inputTokens: event.inputTokens,
       outputTokens: event.outputTokens,
       totalTokens: event.totalTokens,
-      ...buildMetadataUpdateFields(event),
+      metadata: await buildMergedMetadataUpdate(db, event.inferenceId, event),
+    },
+  });
+}
+
+async function updateFailedInference(
+  db: IngestDb,
+  event: Extract<
+    InferenceLifecycleEventPayload,
+    { eventType: "inference.failed" }
+  >,
+  occurredAt: Date,
+) {
+  await ensureInferenceExists(db, event, occurredAt);
+
+  await db.inference.update({
+    where: { id: event.inferenceId },
+    data: {
+      status: "failed",
+      completedAt: occurredAt,
+      metadata: await buildMergedMetadataUpdate(db, event.inferenceId, event),
     },
   });
 }
@@ -188,23 +225,17 @@ async function ensureInferenceExists(
   });
 }
 
-const knownPayloadKeys = new Set([
-  "schemaVersion",
-  "eventId",
-  "eventType",
-  "inferenceId",
-  "conversationId",
-  "occurredAt",
-  "modelGateway",
-  "modelPublisher",
-  "modelId",
-  "assistantMessageId",
-  "timeToFirstTokenMs",
-  "latencyMs",
-  "inputTokens",
-  "outputTokens",
-  "totalTokens",
-]);
+const knownPayloadKeys = INFERENCE_LIFECYCLE_KNOWN_PAYLOAD_KEYS;
+
+const telemetryPreviewMetadataKeys = [
+  "inputPreview",
+  "inputRedaction",
+  "outputPreview",
+  "outputRedaction",
+  "errorPreview",
+  "errorRedaction",
+  "errorType",
+] as const;
 
 function extractMetadata(event: Record<string, unknown>) {
   const metadata = Object.fromEntries(
@@ -216,10 +247,56 @@ function extractMetadata(event: Record<string, unknown>) {
     : undefined;
 }
 
-function buildMetadataUpdateFields(event: Record<string, unknown>) {
-  const metadata = extractMetadata(event);
+function extractTelemetryPreviewMetadata(event: Record<string, unknown>) {
+  const metadata = Object.fromEntries(
+    telemetryPreviewMetadataKeys
+      .filter((key) => event[key] !== undefined)
+      .map((key) => [key, event[key]]),
+  );
 
-  return metadata === undefined ? {} : { metadata };
+  return Object.keys(metadata).length > 0
+    ? (metadata as Prisma.InputJsonValue)
+    : undefined;
+}
+
+function asMetadataRecord(value: Prisma.InputJsonValue | undefined) {
+  if (
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  ) {
+    return value as Record<string, unknown>;
+  }
+
+  return {};
+}
+
+async function buildMergedMetadataUpdate(
+  db: IngestDb,
+  inferenceId: string,
+  event: Record<string, unknown>,
+) {
+  const existing = await db.inference.findUnique({
+    where: { id: inferenceId },
+    select: { metadata: true },
+  });
+  const existingMetadata = asMetadataRecord(
+    existing?.metadata as Prisma.InputJsonValue | undefined,
+  );
+  const previewMetadata = asMetadataRecord(
+    extractTelemetryPreviewMetadata(event),
+  );
+  const extraMetadata = asMetadataRecord(extractMetadata(event));
+
+  const mergedMetadata = {
+    ...existingMetadata,
+    ...previewMetadata,
+    ...extraMetadata,
+  };
+
+  return Object.keys(mergedMetadata).length > 0
+    ? (mergedMetadata as Prisma.InputJsonValue)
+    : undefined;
 }
 
 function isInferenceEventIdConflict(error: unknown) {

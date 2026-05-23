@@ -81,7 +81,11 @@ describe("POST /api/conversations/[id]/messages", () => {
             createdAt: new Date("2026-01-01T00:00:01.000Z"),
           };
         },
-        failInference: async () => {},
+        plannedModelMetadata: {
+          modelGateway: "nvidia-nim",
+          modelPublisher: "meta",
+          modelId: "meta/llama-3.1-8b-instruct",
+        },
       },
     );
 

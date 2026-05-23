@@ -10,14 +10,16 @@ import {
   getConversationMessagesForVisitor,
 } from "@/lib/conversations";
 import { db } from "@/lib/db";
-import { failInference } from "@/lib/inferences";
 import {
   createInferenceTelemetry,
   type InferenceTelemetryClient,
 } from "@/lib/inference-telemetry";
 import { createDefaultIngestionApiClient } from "@/lib/ingestion-api-client";
+import { createReliableTelemetryDeliverer } from "@/lib/telemetry-delivery";
+import { persistUndeliveredTelemetryEvent } from "@/lib/telemetry-outbox";
 import { loadModelGatewayConfig } from "@/lib/model-gateway/config";
 import { createDefaultModelGateway } from "@/lib/model-gateway/create-default-gateway";
+import { modelPublisherFromModelId } from "@/lib/model-gateway/nvidia-nim";
 import { readVisitorIdFromRequest } from "@/lib/visitor";
 
 const createMessageSchema = z.object({
@@ -30,9 +32,14 @@ export type PostChatDependencies = ChatInferenceDependencies & {
 
 function createInferenceTelemetryClient(): InferenceTelemetryClient {
   const ingestionApiClient = createDefaultIngestionApiClient();
+  const deliverReliably = createReliableTelemetryDeliverer({
+    deliver: (payload) => ingestionApiClient.deliver(payload),
+    persistToOutbox: (payload, metadata) =>
+      persistUndeliveredTelemetryEvent(db, payload, metadata),
+  });
 
   return createInferenceTelemetry({
-    deliver: (payload) => ingestionApiClient.deliver(payload),
+    deliver: deliverReliably,
   });
 }
 
@@ -97,9 +104,13 @@ function createPostChatDependencies(
     getConversationMessages: (conversationId, visitorId) =>
       getConversationMessagesForVisitor(db, conversationId, visitorId),
     inferenceTelemetry: createInferenceTelemetryClient(),
+    plannedModelMetadata: {
+      modelGateway: "nvidia-nim",
+      modelPublisher: modelPublisherFromModelId(config.nvidiaModelId),
+      modelId: config.nvidiaModelId,
+    },
     createAssistantMessage: (conversationId, visitorId, content) =>
       createAssistantMessage(db, conversationId, visitorId, content),
-    failInference: (input) => failInference(db, input),
   };
 }
 

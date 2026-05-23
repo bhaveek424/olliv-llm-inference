@@ -2,6 +2,13 @@ import { z } from "zod";
 
 export const INFERENCE_LIFECYCLE_EVENT_SCHEMA_VERSION = 1;
 
+const redactionMetadataSchema = z.object({
+  applied: z.boolean(),
+  matchedCategories: z.array(
+    z.enum(["email", "phone", "credit_card", "ssn", "api_key"]),
+  ),
+});
+
 const sharedLifecycleFields = {
   schemaVersion: z.literal(INFERENCE_LIFECYCLE_EVENT_SCHEMA_VERSION),
   eventId: z.string().min(1),
@@ -17,6 +24,8 @@ const inferenceStartedLifecycleEventSchema = z
   .object({
     ...sharedLifecycleFields,
     eventType: z.literal("inference.started"),
+    inputPreview: z.string().optional(),
+    inputRedaction: redactionMetadataSchema.optional(),
   })
   .passthrough();
 
@@ -37,6 +46,18 @@ const inferenceCompletedLifecycleEventSchema = z
     inputTokens: z.number().int().nonnegative().optional(),
     outputTokens: z.number().int().nonnegative().optional(),
     totalTokens: z.number().int().nonnegative().optional(),
+    outputPreview: z.string().optional(),
+    outputRedaction: redactionMetadataSchema.optional(),
+  })
+  .passthrough();
+
+const inferenceFailedLifecycleEventSchema = z
+  .object({
+    ...sharedLifecycleFields,
+    eventType: z.literal("inference.failed"),
+    errorType: z.string().min(1),
+    errorPreview: z.string(),
+    errorRedaction: redactionMetadataSchema.optional(),
   })
   .passthrough();
 
@@ -44,6 +65,7 @@ export const inferenceLifecycleEventSchema = z.discriminatedUnion("eventType", [
   inferenceStartedLifecycleEventSchema,
   inferenceFirstTokenLifecycleEventSchema,
   inferenceCompletedLifecycleEventSchema,
+  inferenceFailedLifecycleEventSchema,
 ]);
 
 export type InferenceLifecycleEventPayload = z.infer<

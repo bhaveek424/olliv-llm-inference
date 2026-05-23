@@ -5,7 +5,7 @@ import {
   type InferenceTelemetryClient,
   type InferenceTelemetryContext,
 } from "@/lib/inference-telemetry";
-import type { ModelGateway } from "@/lib/model-gateway/types";
+import type { ModelGateway, ModelGatewayMetadata } from "@/lib/model-gateway/types";
 import { encodeSseEvent } from "@/lib/sse";
 
 export type ChatMessageRecord = {
@@ -27,6 +27,7 @@ export type ChatInferenceDependencies = {
   ) => Promise<Array<{ role: "user" | "assistant"; content: string }> | null>;
   contextBudget: InferenceContextBudget;
   modelGateway: ModelGateway;
+  plannedModelMetadata: ModelGatewayMetadata;
   inferenceTelemetry: InferenceTelemetryClient;
   createInferenceId?: () => string;
   createAssistantMessage: (
@@ -34,7 +35,6 @@ export type ChatInferenceDependencies = {
     visitorId: string,
     content: string,
   ) => Promise<ChatMessageRecord | null>;
-  failInference: (input: { inferenceId: string; failedAt?: Date }) => Promise<void>;
 };
 
 function serializeMessage(message: ChatMessageRecord) {
@@ -59,11 +59,34 @@ export function createChatInferenceStream(
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       let inferenceId: string | undefined;
-      let inferenceTelemetryStarted = false;
+      let telemetryContext: InferenceTelemetryContext | undefined;
+
+      function resolveTelemetryContext(): InferenceTelemetryContext | undefined {
+        if (!inferenceId) {
+          return undefined;
+        }
+
+        return (
+          telemetryContext ?? {
+            inferenceId,
+            conversationId: params.conversationId,
+            modelGateway: dependencies.plannedModelMetadata.modelGateway,
+            modelPublisher: dependencies.plannedModelMetadata.modelPublisher,
+            modelId: dependencies.plannedModelMetadata.modelId,
+          }
+        );
+      }
 
       async function emitError(error: unknown) {
-        if (inferenceId && inferenceTelemetryStarted) {
-          await dependencies.failInference({ inferenceId });
+        const failureContext = resolveTelemetryContext();
+
+        if (failureContext) {
+          dispatchInferenceTelemetry(
+            dependencies.inferenceTelemetry.emitFailed({
+              context: failureContext,
+              error,
+            }),
+          );
         }
 
         controller.enqueue(
@@ -127,7 +150,7 @@ export function createChatInferenceStream(
         inferenceId = (dependencies.createInferenceId ?? createInferenceId)();
         const inferenceResult =
           await dependencies.modelGateway.streamChatInference(inferenceContext);
-        const telemetryContext: InferenceTelemetryContext = {
+        telemetryContext = {
           inferenceId,
           conversationId: params.conversationId,
           modelGateway: inferenceResult.metadata.modelGateway,
@@ -139,9 +162,9 @@ export function createChatInferenceStream(
           dependencies.inferenceTelemetry.emitStarted(
             telemetryContext,
             new Date(startedAt),
+            { content: params.content },
           ),
         );
-        inferenceTelemetryStarted = true;
 
         let assistantContent = "";
         let firstTokenAt: number | undefined;
@@ -185,6 +208,7 @@ export function createChatInferenceStream(
             assistantMessageId: assistantMessage.id,
             latencyMs: completedAt - startedAt,
             occurredAt: assistantMessage.createdAt,
+            outputContent: assistantContent,
           }),
         );
 
