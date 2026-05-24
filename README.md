@@ -2,17 +2,6 @@
 
 A lightweight chatbot and inference observability system. The app streams foundation-model responses, persists Conversations and Messages, emits versioned Inference Lifecycle Events through a deliberate telemetry boundary, ingests those events into Postgres, and exposes operator dashboards backed by normalized `Inference` rows.
 
-## Demo Evidence
-
-| Artifact | Status |
-| --- | --- |
-| Local Docker Compose demo | Ready |
-| Seed data for dashboards | Ready — `pnpm prisma:seed` |
-| Hosted demo link | **Pending** — not deployed for this submission |
-| Screenshots | **Pending** — see [docs/demo/README.md](docs/demo/README.md) for capture steps |
-
-After seeding, open `http://localhost:3000/dashboard` to review overview metrics, latency/throughput trends, recent errors, and recent Inferences without running live chats first.
-
 ## Requirements
 
 - Node.js 24
