@@ -14,7 +14,7 @@ export type GetConversationDependencies = {
   getConversationWithMessages: (
     conversationId: string,
     visitorId: string,
-  ) => Promise<{ id: string; messages: MessageRecord[] } | null>;
+  ) => Promise<{ id: string; title: string | null; messages: MessageRecord[] } | null>;
 };
 
 function serializeMessage(message: MessageRecord) {
@@ -47,6 +47,7 @@ export async function createGetConversationResponse(
 
   return Response.json({
     id: conversation.id,
+    title: conversation.title,
     messages: conversation.messages.map(serializeMessage),
   });
 }

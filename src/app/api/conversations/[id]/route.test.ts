@@ -14,6 +14,7 @@ describe("GET /api/conversations/[id]", () => {
 
           return {
             id: "conversation-1",
+            title: "Hello there",
             messages: [
               {
                 id: "message-1",
@@ -30,6 +31,7 @@ describe("GET /api/conversations/[id]", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       id: "conversation-1",
+      title: "Hello there",
       messages: [
         {
           id: "message-1",

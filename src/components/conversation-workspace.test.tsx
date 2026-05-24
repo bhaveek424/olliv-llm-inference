@@ -77,7 +77,7 @@ describe("ConversationWorkspace", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Conversation conversa" }),
+        screen.getByRole("button", { name: "New chat" }),
       ).toBeInTheDocument();
     });
 
@@ -87,6 +87,150 @@ describe("ConversationWorkspace", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/conversations", {
       method: "POST",
       headers: { [VISITOR_ID_HEADER]: "visitor-1" },
+    });
+  });
+
+  it("renders conversations and messages after selecting a conversation", async () => {
+    localStorage.setItem(VISITOR_ID_STORAGE_KEY, "visitor-1");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          conversations: [
+            {
+              id: "conversation-1",
+              title: "Planning session",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: "conversation-1",
+          messages: [
+            {
+              id: "message-user-1",
+              role: "user",
+              content: "What is Olliv?",
+              createdAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+              id: "message-assistant-1",
+              role: "assistant",
+              content: "Olliv is an inference logging workspace.",
+              createdAt: "2026-01-01T00:00:01.000Z",
+            },
+          ],
+        }),
+      });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<ConversationWorkspace />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Planning session" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Planning session" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("What is Olliv?")).toBeInTheDocument();
+      expect(
+        screen.getByText("Olliv is an inference logging workspace."),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Planning session" })).toBeInTheDocument();
+    });
+  });
+
+  it("names the conversation from the first user message", async () => {
+    localStorage.setItem(VISITOR_ID_STORAGE_KEY, "visitor-1");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          conversations: [
+            {
+              id: "conversation-1",
+              title: null,
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: "conversation-1", messages: [] }),
+      })
+      .mockResolvedValueOnce(
+        createSseResponse([
+          {
+            event: "user_message",
+            data: {
+              message: {
+                id: "message-user-1",
+                role: "user",
+                content: "How do I deploy Olliv?",
+                createdAt: "2026-01-01T00:00:00.000Z",
+              },
+            },
+          },
+          {
+            event: "assistant_message",
+            data: {
+              message: {
+                id: "message-assistant-1",
+                role: "assistant",
+                content: "Use pnpm build.",
+                createdAt: "2026-01-01T00:00:01.000Z",
+              },
+            },
+          },
+        ]),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          conversations: [
+            {
+              id: "conversation-1",
+              title: "How do I deploy Olliv?",
+              updatedAt: "2026-01-02T00:00:00.000Z",
+            },
+          ],
+        }),
+      });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<ConversationWorkspace />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "New chat" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+
+    fireEvent.change(await screen.findByLabelText("Message"), {
+      target: { value: "How do I deploy Olliv?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "How do I deploy Olliv?" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { name: "How do I deploy Olliv?" }),
+      ).toBeInTheDocument();
     });
   });
 
@@ -163,12 +307,12 @@ describe("ConversationWorkspace", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Conversation conversa" }),
+        screen.getByRole("button", { name: "New chat" }),
       ).toBeInTheDocument();
     });
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Conversation conversa" }),
+      screen.getByRole("button", { name: "New chat" }),
     );
 
     await waitFor(() => {
@@ -178,7 +322,7 @@ describe("ConversationWorkspace", () => {
     fireEvent.change(screen.getByLabelText("Message"), {
       target: { value: "Hello there" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send Message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
     await waitFor(() => {
       expect(screen.getByText("Hello there")).toBeInTheDocument();
@@ -195,6 +339,100 @@ describe("ConversationWorkspace", () => {
         },
         body: JSON.stringify({ content: "Hello there" }),
         signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
+  it("sends on Enter and preserves newline on Shift+Enter", async () => {
+    localStorage.setItem(VISITOR_ID_STORAGE_KEY, "visitor-1");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          conversations: [
+            {
+              id: "conversation-1",
+              title: null,
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: "conversation-1", messages: [] }),
+      })
+      .mockResolvedValueOnce(
+        createSseResponse([
+          {
+            event: "user_message",
+            data: {
+              message: {
+                id: "message-user-1",
+                role: "user",
+                content: "Line one\nLine two",
+                createdAt: "2026-01-01T00:00:00.000Z",
+              },
+            },
+          },
+          {
+            event: "assistant_message",
+            data: {
+              message: {
+                id: "message-assistant-1",
+                role: "assistant",
+                content: "Got it",
+                createdAt: "2026-01-01T00:00:01.000Z",
+              },
+            },
+          },
+        ]),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          conversations: [
+            {
+              id: "conversation-1",
+              title: null,
+              updatedAt: "2026-01-02T00:00:00.000Z",
+            },
+          ],
+        }),
+      });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<ConversationWorkspace />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "New chat" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "New chat" }),
+    );
+
+    const textarea = await screen.findByLabelText("Message");
+
+    fireEvent.change(textarea, { target: { value: "Line one" } });
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    fireEvent.change(textarea, { target: { value: "Line one\n" } });
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    fireEvent.change(textarea, { target: { value: "Line one\nLine two" } });
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: false });
+
+    await waitFor(() => {
+      expect(screen.getByText("Got it")).toBeInTheDocument();
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/conversations/conversation-1/messages",
+      expect.objectContaining({
+        body: JSON.stringify({ content: "Line one\nLine two" }),
       }),
     );
   });
@@ -243,12 +481,12 @@ describe("ConversationWorkspace", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Conversation conversa" }),
+        screen.getByRole("button", { name: "New chat" }),
       ).toBeInTheDocument();
     });
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Conversation conversa" }),
+      screen.getByRole("button", { name: "New chat" }),
     );
 
     await waitFor(() => {
@@ -258,7 +496,7 @@ describe("ConversationWorkspace", () => {
     fireEvent.change(screen.getByLabelText("Message"), {
       target: { value: "Hello there" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send Message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
     await waitFor(() => {
       expect(screen.getByText("stream dropped")).toBeInTheDocument();
@@ -383,12 +621,12 @@ describe("ConversationWorkspace", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Conversation conversa" }),
+        screen.getByRole("button", { name: "New chat" }),
       ).toBeInTheDocument();
     });
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Conversation conversa" }),
+      screen.getByRole("button", { name: "New chat" }),
     );
 
     await waitFor(() => {
@@ -398,20 +636,24 @@ describe("ConversationWorkspace", () => {
     fireEvent.change(screen.getByLabelText("Message"), {
       target: { value: "Hello there" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send Message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Cancel Response" }),
+        screen.getByRole("button", { name: "Stop response" }),
       ).toBeInTheDocument();
       expect(screen.getByText("Partial")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Cancel Response" }));
+    expect(
+      screen.queryByRole("button", { name: "Send message" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop response" }));
 
     await waitFor(() => {
       expect(
-        screen.queryByRole("button", { name: "Cancel Response" }),
+        screen.queryByRole("button", { name: "Stop response" }),
       ).not.toBeInTheDocument();
       expect(screen.getByText("Partial")).toBeInTheDocument();
     });

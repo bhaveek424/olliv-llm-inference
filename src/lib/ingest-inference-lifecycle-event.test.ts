@@ -482,6 +482,29 @@ describe("ingestInferenceLifecycleEvent", () => {
     });
   });
 
+  it("creates the normalized Inference row before storing out-of-order first_token events", async () => {
+    const { db, rawEvents, inferences } = createMockDb();
+
+    const result = await ingestInferenceLifecycleEvent(db, {
+      ...createStartedPayload(),
+      eventId: "event-first-token-early",
+      eventType: "inference.first_token",
+      occurredAt: "2026-01-01T00:00:00.500Z",
+      timeToFirstTokenMs: 500,
+    });
+
+    expect(result).toEqual({
+      status: "created",
+      eventId: "event-first-token-early",
+    });
+    expect(inferences.has("inference-1")).toBe(true);
+    expect(rawEvents).toHaveLength(1);
+    expect(inferences.get("inference-1")).toMatchObject({
+      status: "in_progress",
+      timeToFirstTokenMs: 500,
+    });
+  });
+
   it("stores inference.cancelled events and marks the normalized Inference cancelled", async () => {
     const { db, rawEvents, inferences } = createMockDb();
 

@@ -1,5 +1,114 @@
 import type { PrismaClient } from "@prisma/client";
 
+import { deriveConversationTitleFromMessage } from "@/lib/conversation-title";
+
+type ConversationRecord = {
+  id: string;
+  title: string | null;
+  updatedAt: Date;
+};
+
+function hasStoredTitle(title: string | null | undefined) {
+  return Boolean(title?.trim());
+}
+
+export function buildConversationTitleBackfill(
+  conversations: Array<{ id: string; title: string | null }>,
+  userMessages: Array<{ conversationId: string; content: string }>,
+) {
+  const untitledIds = new Set(
+    conversations
+      .filter((conversation) => !hasStoredTitle(conversation.title))
+      .map((conversation) => conversation.id),
+  );
+
+  const titlesByConversationId = new Map<string, string>();
+
+  for (const message of userMessages) {
+    if (
+      !untitledIds.has(message.conversationId) ||
+      titlesByConversationId.has(message.conversationId)
+    ) {
+      continue;
+    }
+
+    titlesByConversationId.set(
+      message.conversationId,
+      deriveConversationTitleFromMessage(message.content),
+    );
+  }
+
+  return titlesByConversationId;
+}
+
+async function backfillMissingConversationTitles(
+  db: Pick<PrismaClient, "conversation" | "message">,
+  conversations: ConversationRecord[],
+) {
+  const titlesByConversationId = buildConversationTitleBackfill(
+    conversations,
+    await db.message.findMany({
+      where: {
+        conversationId: {
+          in: conversations
+            .filter((conversation) => !hasStoredTitle(conversation.title))
+            .map((conversation) => conversation.id),
+        },
+        role: "user",
+      },
+      orderBy: { createdAt: "asc" },
+      select: {
+        conversationId: true,
+        content: true,
+      },
+    }),
+  );
+
+  if (titlesByConversationId.size === 0) {
+    return conversations;
+  }
+
+  await Promise.all(
+    [...titlesByConversationId.entries()].map(([conversationId, title]) =>
+      db.conversation.update({
+        where: { id: conversationId },
+        data: { title },
+      }),
+    ),
+  );
+
+  return conversations.map((conversation) => {
+    const title = titlesByConversationId.get(conversation.id);
+    return title ? { ...conversation, title } : conversation;
+  });
+}
+
+async function resolveConversationTitle(
+  db: Pick<PrismaClient, "conversation" | "message">,
+  conversationId: string,
+  storedTitle: string | null,
+  messages: Array<{ role: "user" | "assistant"; content: string }>,
+) {
+  if (hasStoredTitle(storedTitle)) {
+    return storedTitle!.trim();
+  }
+
+  const firstUserMessage = messages.find((message) => message.role === "user");
+
+  if (!firstUserMessage) {
+    return null;
+  }
+
+  const title = deriveConversationTitleFromMessage(firstUserMessage.content);
+
+  await db.conversation.update({
+    where: { id: conversationId },
+    data: { title },
+  });
+
+  return title;
+}
+
 export async function createConversation(
   db: Pick<PrismaClient, "conversation">,
   visitorId: string,
@@ -11,10 +120,10 @@ export async function createConversation(
 }
 
 export async function listConversations(
-  db: Pick<PrismaClient, "conversation">,
+  db: Pick<PrismaClient, "conversation" | "message">,
   visitorId: string,
 ) {
-  return db.conversation.findMany({
+  const conversations = await db.conversation.findMany({
     where: { visitorId },
     orderBy: { updatedAt: "desc" },
     select: {
@@ -23,6 +132,8 @@ export async function listConversations(
       updatedAt: true,
     },
   });
+
+  return backfillMissingConversationTitles(db, conversations);
 }
 
 export async function createUserMessage(
@@ -33,7 +144,7 @@ export async function createUserMessage(
 ) {
   const conversation = await db.conversation.findFirst({
     where: { id: conversationId, visitorId },
-    select: { id: true },
+    select: { id: true, title: true },
   });
 
   if (!conversation) {
@@ -56,7 +167,12 @@ export async function createUserMessage(
 
   await db.conversation.update({
     where: { id: conversationId },
-    data: { updatedAt: message.createdAt },
+    data: {
+      updatedAt: message.createdAt,
+      ...(hasStoredTitle(conversation.title)
+        ? {}
+        : { title: deriveConversationTitleFromMessage(content) }),
+    },
   });
 
   return message;
@@ -125,14 +241,15 @@ export async function getConversationMessagesForVisitor(
 }
 
 export async function getConversationWithMessages(
-  db: Pick<PrismaClient, "conversation">,
+  db: Pick<PrismaClient, "conversation" | "message">,
   conversationId: string,
   visitorId: string,
 ) {
-  return db.conversation.findFirst({
+  const conversation = await db.conversation.findFirst({
     where: { id: conversationId, visitorId },
     select: {
       id: true,
+      title: true,
       messages: {
         orderBy: { createdAt: "asc" },
         select: {
@@ -144,4 +261,21 @@ export async function getConversationWithMessages(
       },
     },
   });
+
+  if (!conversation) {
+    return null;
+  }
+
+  const title = await resolveConversationTitle(
+    db,
+    conversation.id,
+    conversation.title,
+    conversation.messages,
+  );
+
+  return {
+    id: conversation.id,
+    title,
+    messages: conversation.messages,
+  };
 }

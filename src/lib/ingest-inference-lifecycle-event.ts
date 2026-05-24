@@ -44,6 +44,8 @@ export async function ingestInferenceLifecycleEvent(
     return { status: "duplicate", eventId: event.eventId };
   }
 
+  await prepareInferenceRowForEvent(db, event, occurredAt);
+
   try {
     await db.inferenceEvent.create({
       data: {
@@ -65,7 +67,6 @@ export async function ingestInferenceLifecycleEvent(
 
   switch (event.eventType) {
     case "inference.started":
-      await upsertStartedInference(db, event, occurredAt);
       break;
     case "inference.first_token":
       await updateFirstTokenInference(db, event, occurredAt);
@@ -82,6 +83,19 @@ export async function ingestInferenceLifecycleEvent(
   }
 
   return { status: "created", eventId: event.eventId };
+}
+
+async function prepareInferenceRowForEvent(
+  db: IngestDb,
+  event: InferenceLifecycleEventPayload,
+  occurredAt: Date,
+) {
+  if (event.eventType === "inference.started") {
+    await upsertStartedInference(db, event, occurredAt);
+    return;
+  }
+
+  await ensureInferenceExists(db, event, occurredAt);
 }
 
 async function upsertStartedInference(
@@ -138,8 +152,6 @@ async function updateFirstTokenInference(
   >,
   occurredAt: Date,
 ) {
-  await ensureInferenceExists(db, event, occurredAt);
-
   const metadata = await buildMergedMetadataUpdate(
     db,
     event.inferenceId,
@@ -164,8 +176,6 @@ async function updateCompletedInference(
   >,
   occurredAt: Date,
 ) {
-  await ensureInferenceExists(db, event, occurredAt);
-
   await db.inference.update({
     where: { id: event.inferenceId },
     data: {
@@ -189,8 +199,6 @@ async function updateFailedInference(
   >,
   occurredAt: Date,
 ) {
-  await ensureInferenceExists(db, event, occurredAt);
-
   await db.inference.update({
     where: { id: event.inferenceId },
     data: {
@@ -209,8 +217,6 @@ async function updateCancelledInference(
   >,
   occurredAt: Date,
 ) {
-  await ensureInferenceExists(db, event, occurredAt);
-
   await db.inference.update({
     where: { id: event.inferenceId },
     data: {
